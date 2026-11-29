@@ -620,10 +620,13 @@ class Handler(SimpleHTTPRequestHandler):
                 if mode not in MODES:
                     raise ValueError("mode must be walk, bike or car")
                 extra = max(0, int(q["extra"][0])) if q.get("extra", [""])[0] else None  # longest detour to consider, in minutes
+                t0 = time.time()
                 area = store.for_trip(a, b, via)
+                t1 = time.time()
                 traffic.LIVE.warm(traffic.sample(area, a, b) if traffic.is_now(when, time.time()) else [])
                 alerts = ai_extras(area, [a, *via, b], when)
                 routes = area.routes(a, b, when, rain, mode, extra, via, prefer, wishes)
+                t2 = time.time()
                 # Google hours for the shops these routes actually pass; new hours change the scores, so score again
                 pts = [c for r in routes[:3] for c in r["coords"][::4]]  # safest, balanced, fastest: the ones people pick
                 if places.LIVE.fill_hours(area, lambda p: any(dist(p, c) <= 80 for c in pts)):
@@ -632,6 +635,8 @@ class Handler(SimpleHTTPRequestHandler):
                 looks_safe_shadow(routes, when, mode)
                 for r in routes:  # the districts each route passes through, as background only (never scored)
                     r["area"] = crime.around(CRIME, crime.along(r["coords"]))
+                if time.time() - t0 > 5:  # where a slow trip spent its time (no places or times logged)
+                    print(f"slow route: map {t1 - t0:.1f}s, scoring {t2 - t1:.1f}s, shop hours and rest {time.time() - t2:.1f}s", flush=True)
                 return self.send_json({"routes": routes, "rain": rain, "alerts": alerts, "sources": area.sources})
             if u.path.startswith("/api/trip/"):
                 with lock:
@@ -811,8 +816,20 @@ class DualStackServer(Server):
         super().server_bind()
 
 
+# Busy places people walk to or from: their map data is downloaded in the background after every start (fresh tiles
+# are skipped, out-of-date ones updated), so first trips there answer from disk instead of waiting on map servers
+BUSY_AREAS = [
+    (28.6315, 77.2167), (28.6519, 77.1909), (28.5245, 77.2066), (28.5494, 77.2001), (28.5677, 77.2433),  # CP, Karol Bagh, Saket, Hauz Khas, Lajpat Nagar
+    (28.6562, 77.2410), (28.6139, 77.2090), (28.5921, 77.0460), (28.7041, 77.1025), (28.6692, 77.4538),  # Chandni Chowk, India Gate, Dwarka, Pitampura, Ghaziabad
+    (28.5706, 77.3219), (28.5355, 77.3910), (28.4951, 77.0890), (28.4595, 77.0266), (28.6880, 77.2190),  # Noida 18, Noida 62, Cyber City, Gurugram, North Campus
+]
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    if os.environ.get("SAFEROUTE_PREWARM", "1") != "0":
+        warm = threading.Timer(60, store.prewarm, (BUSY_AREAS,))  # after startup, so the first real trips go first
+        warm.daemon = True
+        warm.start()
     print(f"SafeRoute running, open http://localhost:{port}", flush=True)
     try:
         server = DualStackServer(("::", port), Handler)

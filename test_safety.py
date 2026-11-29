@@ -273,6 +273,48 @@ class TileTest(unittest.TestCase):
         self.assertEqual(len(self.calls), n)
         TileStore(self.dir, fetch=lambda *a: self.fail("tile should come from disk")).for_trip(A, B)
 
+    def test_out_of_date_tiles_answer_at_once_even_when_map_servers_are_down(self):
+        import time as t
+        self.store.for_trip(A, B)
+        old = t.time() - 30 * 86400  # older than TILE_MAX_AGE
+        for f in os.listdir(self.dir):
+            os.utime(os.path.join(self.dir, f), (old, old))
+        tried = []
+        def down(*box):
+            tried.append(box)
+            raise ConnectionError("Map data servers are busy")
+        store = TileStore(self.dir, fetch=down)
+        area = store.for_trip(A, B)  # the saved copy, not an error
+        self.assertEqual(len(area.edges), len(Area(fixture()).edges))
+        store.pool.shutdown(wait=True)
+        self.assertTrue(tried)  # an update was tried after the trip was answered
+        self.assertTrue(all(os.path.getmtime(os.path.join(self.dir, f)) == old for f in os.listdir(self.dir)))  # failed: copy kept
+
+    def test_out_of_date_tiles_are_updated_after_the_trip(self):
+        import time as t
+        self.store.for_trip(A, B)
+        old = t.time() - 30 * 86400
+        for f in os.listdir(self.dir):
+            os.utime(os.path.join(self.dir, f), (old, old))
+        store = TileStore(self.dir, fetch=lambda *a: fixture())
+        store.for_trip(A, B)
+        store.pool.shutdown(wait=True)
+        self.assertTrue(all(os.path.getmtime(os.path.join(self.dir, f)) > old for f in os.listdir(self.dir)))
+        self.assertFalse(store.areas)  # rebuilt from the new copy next trip
+
+    def test_prewarm_saves_busy_areas_so_trips_there_need_no_download(self):
+        fails = [1]
+        def flaky(*box):
+            if fails:
+                fails.pop()
+                raise ConnectionError("Map data servers are busy")  # one block fails: skipped, the rest still load
+            return fixture()
+        store = TileStore(tempfile.mkdtemp(), fetch=flaky)
+        self.assertGreater(store.prewarm([A, B], radius_m=400, pause=0), 0)
+        store.prewarm([A, B], radius_m=400, pause=0)  # second pass fills the failed block
+        self.assertEqual(store.prewarm([A, B], radius_m=400, pause=0), 0)  # all fresh: nothing to do
+        TileStore(store.folder, fetch=lambda *a: self.fail("trip should come from disk")).for_trip(A, B)
+
     def test_route_anywhere(self):
         r = {x["kind"]: x for x in self.store.for_trip(A, B).routes(A, B, NIGHT)}
         self.assertGreater(r["safest"]["score"], r["fastest"]["score"])

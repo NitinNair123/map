@@ -97,7 +97,7 @@ async function api(path, body, timeoutMs = 90000) {
   try {
     res = await fetch(path, { signal: ctrl.signal, ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) });
   } catch (e) {
-    throw new Error(e.name === "AbortError" ? "The map service is slow right now. Please try again in a moment." : "Can't reach SafeRoute. Check your connection.");
+    throw Object.assign(new Error(e.name === "AbortError" ? "The map service is slow right now. Please try again in a moment." : "Can't reach SafeRoute. Check your connection."), { timeout: e.name === "AbortError" });
   } finally { clearTimeout(timer); }
   const data = await res.json().catch(() => ({ error: "Unexpected response from the server" }));
   if (!res.ok || data.error) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
@@ -407,10 +407,9 @@ async function maybeRoute() {
   }
   const seq = ++routeSeq;
   renderSheet(`<div class="empty"><div class="badge">${icon("shield")}</div><div><h3>Checking every street…</h3><p class="muted" id="routeWait">Lighting, open shops, police, CCTV and reports for ${esc(timeLabel().toLowerCase())}.</p></div></div>`);
-  const slow = setTimeout(() => { const w = $("#routeWait"); if (w) w.textContent = "First trip in this area: downloading and scoring its streets. This can take up to a minute."; }, 6000);
+  const slow = setTimeout(() => { const w = $("#routeWait"); if (w) w.textContent = "First trip in this area: downloading and scoring its streets. This can take a minute or two."; }, 6000);
   try {
-    const q = routeQuery(from, whenParam(), 0);
-    const res = await api("/api/route?" + q);
+    const res = await fetchRoute(routeQuery(from, whenParam(), 0), seq);
     if (seq !== routeSeq) return; // the user picked something else meanwhile
     state.routes = res.routes; state.rain = res.rain; state.alerts = res.alerts || []; state.routeFrom = from; state.sources = res.sources || {};
     state.sel = "safest";
@@ -423,6 +422,21 @@ async function maybeRoute() {
   } finally { clearTimeout(slow); }
 }
 let routeSeq = 0;
+// Cloudflare cuts a request off at 100 s, so each try waits 80 s. The server keeps downloading the area after a try
+// gives up, and saves it, so asking again picks up where it got to. Only "busy or slow" answers are retried.
+const ROUTE_TRIES = 3;
+async function fetchRoute(q, seq) {
+  for (let i = 1; ; i++) {
+    try {
+      return await api("/api/route?" + q, null, 80000);
+    } catch (err) {
+      if (!(err.timeout || [502, 503, 504, 520, 522, 524].includes(err.status)) || i >= ROUTE_TRIES || seq !== routeSeq) throw err;
+      const w = $("#routeWait");
+      if (w) w.textContent = `Still downloading the streets around here, it's the first trip in this area. Checking again (${i + 1} of ${ROUTE_TRIES})…`;
+      await new Promise((r) => setTimeout(r, 2000 * i));
+    }
+  }
+}
 
 // New routes draw themselves from start to end in 0.7 s; any redraw before then stops it and shows them whole
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -1418,7 +1432,7 @@ function onboarding(step = 0) {
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); state.installPrompt = e; if (!state.to) renderIdle(); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js?v=34").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js?v=35").catch(() => {});
 
 // ---------- start ----------
 renderIdle();
