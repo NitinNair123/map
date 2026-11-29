@@ -555,6 +555,10 @@ def write_tiles(folder, elements, tiles, source=""):
         os.replace(path + ".tmp", path)
 
 
+def source_label(name):
+    return SOURCE_LABELS.get(name, name)
+
+
 class TooFar(ValueError):
     pass
 
@@ -776,6 +780,24 @@ class TileStore:
             for c in self._missing(key, name):  # what's left is only out of date: update it for the next trip
                 self.pool.submit(self._refresh, c, name)
         return area
+
+    def prewarm(self, spots, radius_m=1500, pause=2):
+        """Download, one block at a time, every source a trip around each spot would need, so first trips there
+        answer from disk. Already-saved fresh tiles are skipped and a failed block is left for a trip to retry."""
+        sources = [self._main, *([""] if self.roads else []), *sorted(self.extras)]
+        done = 0
+        for pt in spots:
+            key = tiles_near(pt, pt, radius_m)
+            for name in sources:
+                for c in self._missing(key, name):
+                    try:
+                        self._fetch_chunk(c, name)
+                        done += 1
+                    except Exception as err:  # noqa: BLE001  (a background loop must keep going)
+                        print(f"prewarm {source_label(name)} {min(c)}: failed ({err})", flush=True)
+                    time.sleep(pause)  # gentle on the free map servers; trips' own downloads go first
+        print(f"prewarm: {done} map blocks downloaded for {len(spots)} busy areas", flush=True)
+        return done
 
     def add_report(self, r):
         with self.lock:

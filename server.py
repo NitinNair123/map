@@ -816,8 +816,20 @@ class DualStackServer(Server):
         super().server_bind()
 
 
+# Busy places people walk to or from: their map data is downloaded in the background after every start (fresh tiles
+# are skipped, out-of-date ones updated), so first trips there answer from disk instead of waiting on map servers
+BUSY_AREAS = [
+    (28.6315, 77.2167), (28.6519, 77.1909), (28.5245, 77.2066), (28.5494, 77.2001), (28.5677, 77.2433),  # CP, Karol Bagh, Saket, Hauz Khas, Lajpat Nagar
+    (28.6562, 77.2410), (28.6139, 77.2090), (28.5921, 77.0460), (28.7041, 77.1025), (28.6692, 77.4538),  # Chandni Chowk, India Gate, Dwarka, Pitampura, Ghaziabad
+    (28.5706, 77.3219), (28.5355, 77.3910), (28.4951, 77.0890), (28.4595, 77.0266), (28.6880, 77.2190),  # Noida 18, Noida 62, Cyber City, Gurugram, North Campus
+]
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    if os.environ.get("SAFEROUTE_PREWARM", "1") != "0":
+        warm = threading.Timer(60, store.prewarm, (BUSY_AREAS,))  # after startup, so the first real trips go first
+        warm.daemon = True
+        warm.start()
     print(f"SafeRoute running, open http://localhost:{port}", flush=True)
     try:
         server = DualStackServer(("::", port), Handler)
