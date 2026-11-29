@@ -61,6 +61,17 @@ test("route error shows a message and a retry button", async () => {
   await ctx.close();
 });
 
+test("a slow first route is asked for again by itself instead of showing an error", async () => {
+  const { ctx, page, errors } = await phone();
+  let calls = 0;
+  await page.route("**/api/route?*", (r) => (++calls === 1 ? r.fulfill({ status: 524, contentType: "text/html", body: "<html>A timeout occurred</html>" }) : r.continue()));
+  await routeToPharmacy(page);
+  assert.equal(calls, 2);
+  assert.ok(!(await page.isVisible("#retryRoute")));
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
 test("SOS: hold to open, then the text is written for the user to send", async () => {
   const { ctx, page, errors } = await phone([{ name: "Mum", phone: "+91 98765 43210" }]);
   await page.goto(BASE + "/app/");

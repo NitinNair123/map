@@ -645,8 +645,9 @@ class TileStore:
         p = self._path(t, source)
         return os.path.exists(p) and time.time() - os.path.getmtime(p) < SOURCE_MAX_AGE.get(source, TILE_MAX_AGE)
 
-    def _fetch_chunk(self, tiles, source="", required=False):
-        """One request for a block of missing tiles from one source, split back into per-tile cache files."""
+    def _fetch_chunk(self, tiles, source="", required=False, refresh=False):
+        """One request for a block of missing tiles from one source, split back into per-tile cache files.
+        refresh: an update of tiles a trip already used, so cached areas holding them are rebuilt next time."""
         # keyed by block, not its first missing tile, so two trips needing the same block download (and write) it once
         with self.locks[(min(tiles)[0] // CHUNK, min(tiles)[1] // CHUNK, source)]:
             tiles = [t for t in tiles if not self._fresh(t, source)]
@@ -667,7 +668,7 @@ class TileStore:
                 return
             stats_end(token, items=len(osm["elements"]))
             write_tiles(self.folder, osm["elements"], tiles, source)
-        if source in self._background or source in self.extras:
+        if refresh or source in self._background or source in self.extras:
             with self.lock:  # rebuild cached areas so the next trip sees the new data
                 self.version += 1
                 for key in [k for k in self.areas if k & set(tiles)]:
@@ -689,12 +690,20 @@ class TileStore:
                     osm["elements"] += json.load(f)["elements"]
         return osm
 
-    def _missing(self, tiles, source=""):
+    def _missing(self, tiles, source="", stale=True):
+        """Blocks of tiles to download; stale=False leaves out tiles saved earlier that are only out of date."""
         chunks = defaultdict(list)
         for t in sorted(tiles):
-            if not self._fresh(t, source):
+            if not self._fresh(t, source) and (stale or not os.path.exists(self._path(t, source))):
                 chunks[(t[0] // CHUNK, t[1] // CHUNK)].append(t)
         return list(chunks.values())
+
+    def _refresh(self, tiles, source):
+        """Background update of out-of-date tiles; when it fails the saved copy simply stays in use."""
+        try:
+            self._fetch_chunk(tiles, source, refresh=True)
+        except Exception as err:  # noqa: BLE001  (a thread pool would hide it)
+            print(f"refresh {source or 'osm'} {min(tiles)}: failed ({err}), keeping the saved copy", flush=True)
 
     def area(self, tiles):
         key = frozenset(tiles)
@@ -709,8 +718,9 @@ class TileStore:
         imported = key <= self.extracted
         main = "" if imported else self._main
         slow = self._background | (set(self.extras) if imported else set())  # imported OSM already has shops, so extras can wait
-        jobs = [(c, main) for c in self._missing(key, main)]
-        jobs += [(c, name) for name in self.extras if name not in slow for c in self._missing(key, name)]
+        # only tiles never downloaded hold the trip up; out-of-date ones are used as saved and updated after it
+        jobs = [(c, main) for c in self._missing(key, main, stale=False)]
+        jobs += [(c, name) for name in self.extras if name not in slow for c in self._missing(key, name, stale=False)]
         roads = main == "roads"
         try:
             with ThreadPoolExecutor(3 if roads else 2) as ex:  # Overpass allows about 2 requests at once per IP
@@ -722,7 +732,7 @@ class TileStore:
             print(f"overture streets failed ({err}), using Overpass", flush=True)
             roads = False
             with ThreadPoolExecutor(2) as ex:
-                list(ex.map(lambda c: self._fetch_chunk(c, "", required=True), self._missing(key, "")))
+                list(ex.map(lambda c: self._fetch_chunk(c, "", required=True), self._missing(key, "", stale=False)))
         with self.lock:
             version = self.version
         box = lambda t: (t[0] * TILE, t[1] * TILE, (t[0] + 1) * TILE, (t[1] + 1) * TILE)
@@ -762,6 +772,9 @@ class TileStore:
         for name in slow - {main}:
             for c in self._missing(key, name):
                 self.pool.submit(self._fetch_chunk, c, name)
+        for name in {main} | (set(self.extras) - slow):
+            for c in self._missing(key, name):  # what's left is only out of date: update it for the next trip
+                self.pool.submit(self._refresh, c, name)
         return area
 
     def add_report(self, r):
