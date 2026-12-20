@@ -4,6 +4,10 @@
 
 > **Route finding can take a little while. For testing, try routes no longer than 10 km.**
 
+## Model scope
+
+> **The current models are trained and calibrated on Delhi NCR data and are meant for Delhi NCR use for now. Keep development and evaluation focused there before considering other regions.**
+
 Walking directions that pick the **safest** route, not just the fastest. Every street gets a 0–100 safety
 score for the exact time you're walking, and you choose between Safest, Balanced and Fastest routes, each
 with plain reasons behind its score. It's built for walking home at night, especially for women.
