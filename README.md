@@ -46,6 +46,8 @@ and is used from the next trip. Without pyarrow, everything comes from Overpass,
 requests, and caches them in `data/tiles/` for 7 days (Overture and Mapillary 30 days; Mapillary loads in the background). It tries three Overpass mirrors in turn, so one busy
 server doesn't break a trip. Place search uses the offline index first, then Photon (komoot), and trips are capped at 50 km.
 
+Route finding can take a little while as map data is fetched and scored. For testing, try routes no longer than 10 km.
+
 Run the tests with `python -m unittest test_safety test_server test_search test_live test_gemini test_places test_voice test_ai_model` (179 offline tests covering scoring, routing, voice, places, AI parity/non-interference and every API endpoint).
 The browser tests drive the app on a phone-sized screen against `fixture_server.py`:
 `npm install --no-save playwright && npx playwright install chromium && node --test browser.test.cjs`.
