@@ -12,6 +12,8 @@ Walking directions that pick the **safest** route, not just the fastest. Every s
 score for the exact time you're walking, and you choose between Safest, Balanced and Fastest routes, each
 with plain reasons behind its score. It's built for walking home at night, especially for women.
 
+![SafeRoute route planning preview in Delhi NCR](docs/safaroute-route-preview.png)
+
 ## Project status (14 December 2026)
 
 The latest code release on GitHub `main` is PR #54 (merged 29 November 2026); this README update is documentation only. That release added automatic retry when map servers are slow, stale map tiles served while they refresh, background preloading of busy Delhi/Noida areas, and slow-route timing logs.
