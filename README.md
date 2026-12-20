@@ -6,7 +6,7 @@ with plain reasons behind its score. It's built for walking home at night, espec
 
 ## Project status (14 December 2026)
 
-GitHub `main` is at PR #54 (merged 29 November 2026). That release added automatic retry when map servers are slow, stale map tiles served while they refresh, background preloading of busy Delhi/Noida areas, and slow-route timing logs.
+The latest code release on GitHub `main` is PR #54 (merged 29 November 2026); this README update is documentation only. That release added automatic retry when map servers are slow, stale map tiles served while they refresh, background preloading of busy Delhi/Noida areas, and slow-route timing logs.
 
 The newer work is in the local `feat/advisory-ai-model` branch and is not yet merged to `main`. It adds an SSD-backed Overture strip cache and the optional `multimodal-v2` advisory outlook described below. The deterministic safety rules still choose and rank routes; the AI does not change scores or reasons. Hourly open-shop, bus and traffic estimates passed their locked-block checks; lighting and women-presence remain gated from display. Visual felt-safety is shown as a bounded comparison with conservative confidence.
 
