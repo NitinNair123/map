@@ -4,6 +4,14 @@ Walking directions that pick the **safest** route, not just the fastest. Every s
 score for the exact time you're walking, and you choose between Safest, Balanced and Fastest routes, each
 with plain reasons behind its score. It's built for walking home at night, especially for women.
 
+## Project status (14 December 2026)
+
+GitHub `main` is at PR #54 (merged 29 November 2026). That release added automatic retry when map servers are slow, stale map tiles served while they refresh, background preloading of busy Delhi/Noida areas, and slow-route timing logs.
+
+The newer work is in the local `feat/advisory-ai-model` branch and is not yet merged to `main`. It adds an SSD-backed Overture strip cache and the optional `multimodal-v2` advisory outlook described below. The deterministic safety rules still choose and rank routes; the AI does not change scores or reasons. Hourly open-shop, bus and traffic estimates passed their locked-block checks; lighting and women-presence remain gated from display. Visual felt-safety is shown as a bounded comparison with conservative confidence.
+
+**Next:** review and merge the feature branch, verify Overture performance on the VPS, and gather real street-level ground truth before enabling women-presence estimates. Treat branch-only features as in development until merged.
+
 ## Hacktober Fest 2026: event-day work
 
 SafeRoute was an existing project before the event. Its route scoring, safety data pipeline, trip planning,
@@ -38,7 +46,7 @@ and is used from the next trip. Without pyarrow, everything comes from Overpass,
 requests, and caches them in `data/tiles/` for 7 days (Overture and Mapillary 30 days; Mapillary loads in the background). It tries three Overpass mirrors in turn, so one busy
 server doesn't break a trip. Place search uses the offline index first, then Photon (komoot), and trips are capped at 50 km.
 
-Run the tests with `python -m unittest test_safety test_server` (scoring, routing and every API endpoint, offline).
+Run the tests with `python -m unittest test_safety test_server test_search test_live test_gemini test_places test_voice test_ai_model` (179 offline tests covering scoring, routing, voice, places, AI parity/non-interference and every API endpoint).
 The browser tests drive the app on a phone-sized screen against `fixture_server.py`:
 `npm install --no-save playwright && npx playwright install chromium && node --test browser.test.cjs`.
 GitHub Actions runs both on every pull request (`.github/workflows/test.yml`).
@@ -70,6 +78,10 @@ and open the https link on the phone. Then use "Add to Home Screen".
   region, pass a `.osm.pbf` file or URL and `--bbox south,west,north,east`.
 - **Overture Maps** (`pip install pyarrow`): streets outside the imported area, about 88 million places and
   building footprints. Places marked closed, with low confidence, or stacked on a locality centre are dropped.
+  For Delhi NCR, pre-fetched `.parquet` strips (`places`, `buildings`, `segment`) can be cached on SSD in
+  `data/overture/` (`tiles.overture_prefetch` / `load_overture_local`) so live requests read local strips instead
+  of opening worldwide S3 fragments; on low-memory or zero-swap Linux servers, run with
+  `ARROW_DEFAULT_MEMORY_POOL=system` and `MALLOC_ARENA_MAX=2`.
 - **NASA night lights** (no key): VIIRS Black Marble brightness from 2016, about 500 m per pixel, from NASA GIBS.
   It describes the neighbourhood, not the lane, so it is the weakest lighting evidence.
 - **Mapillary** (free token): street lights and CCTV cameras seen in street-level photos. Put the token in
@@ -215,6 +227,36 @@ Weights blend from day to night with the real sun position, so dusk counts as du
 
 No rating is 100% accurate. Scores compare routes and mean *safer*, never *safe*.
 
+## Advisory AI outlook (`multimodal-v2`) (feature branch)
+
+Alongside the deterministic rule-based score, SafeRoute can serve an optional **advisory-only** multi-modal AI
+outlook (`ai_model.py`, trained via `ml/proper_model.py`). It **never modifies** rule scores, route rankings,
+or route reasons; it only adds an `"ai"` block to `/api/route`, `/api/explain`, and `/api/ai-status` when
+`data/model/ai_bundle.json.gz` is present.
+
+- **Zero server ML dependencies:** trained XGBoost trees are compiled into flat pure-Python node arrays
+  (`data/model/ai_bundle.json.gz` + `data/model/visual_streets.csv.gz`, ~0.9 MB total) and evaluated with Python's
+  standard library only (parity-checked to `< 1e-4` against `xgboost.predict()`).
+- **Hourly street activity (20% locked NCR blocks):**
+  - **Open-shop share (`open_share`):** predicts what share of nearby places with missing opening hours are likely
+    open at the exact trip hour (locked MAE `0.313` vs `0.351` baseline, hour-of-day Spearman `0.99`, 80% interval
+    coverage `0.836`; noisy wide ranges are hidden on the card).
+  - **Bus activity index (`bus_per_hour`):** calibrated on positive NCR corridor quantiles and displayed as
+    `Minimal` / `Low` / `Moderate` / `High` rather than raw multi-cell bus counts (locked MAE `18.0` vs `34.8`).
+  - **Traffic flow (`traffic_ratio`):** live-like congestion estimate on main roads (locked MAE `0.062` vs `0.073`,
+    Spearman `0.608`).
+- **Delhi-calibrated visual appearance & context distillation:**
+  - Trained on women's daytime street-view ratings (SPECS, Leave-One-City-Out Spearman `0.329`), applied to
+    `10,236` snapped Delhi NCR street photos (`8,770` streets), and percentile-ranked within Delhi NCR
+    (`vis_delhi_pct`, 0–100) so streets are compared against Delhi rather than foreign cities.
+  - Streets without nearby photos fall back to a map-context distillation head (`context_felt_safe`, locked
+    Spearman `0.415`).
+  - Presented relatively against nearby route options / the Delhi median with bounded, vitality-aware night
+    caution and honest confidence caps (`medium` max for photo-backed, `low` for map-context, never `high`).
+- **Strict honesty gate:** parts that do not beat their baseline on locked blocks with their 95% confidence
+  interval above zero are gated off (`passes_gate: false`). Today, the `women_presence` head stays hidden in
+  the UI until real ground-truth data passes the gate.
+
 ## App features
 
 - Live navigation: next-turn banner, spoken directions, map follows you, automatic re-route when you go off route, and a Simulate walk demo.
@@ -240,7 +282,9 @@ No rating is 100% accurate. Scores compare routes and mean *safer*, never *safe*
 - `tiles.py` fetches map tiles on demand (Overpass, Overture, Mapillary, NASA night lights) and caches them.
 - `import_osm.py` imports OpenStreetMap for a whole region and builds the offline search index. `gtfs.py` reads bus
   and metro timetables. `reports.py` keeps the app's reports. `crime.py` downloads and looks up the district crime figures.
-- `server.py` is the web server and JSON API: `/api/route`, `/api/heat`, `/api/explain`, `/api/search`, `/api/havens`, `/api/report`, `/api/trip`.
+- `ai_model.py` is the pure-Python advisory AI runtime (loads `data/model/ai_bundle.json.gz` and `visual_streets.csv.gz`, extracts live `Area` features with per-area caching, and annotates routes and street explanations without changing rule scores).
+- `ml/proper_model.py` trains, validates on locked NCR blocks / Leave-One-City-Out SPECS, parity-checks, and exports the `multimodal-v2` advisory bundle (see `ml/README.md`).
+- `server.py` is the web server and JSON API: `/api/route`, `/api/heat`, `/api/explain`, `/api/search`, `/api/havens`, `/api/report`, `/api/trip`, `/api/voice`, `/api/ai-status`.
 - `static/index.html` is the website.
 - `static/app/` is the app (`index.html`, `app.css`, `app.js`).
 - `static/t/` is the live trip viewer.
@@ -255,3 +299,4 @@ No rating is 100% accurate. Scores compare routes and mean *safer*, never *safe*
   `SAFEROUTE_PUBLIC=1` only when a proxy on another machine forwards to it. Live trips are kept in memory, so use a single server process or move them to Redis.
 - Add a privacy policy and terms page.
 - For app-store listings, wrap `/app/` with Capacitor.
+
